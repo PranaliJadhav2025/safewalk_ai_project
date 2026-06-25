@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "310295173383",
+    "project_id": "safewalai",
+    "storage_bucket": "safewalai.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:310295173383:android:c1ac1b59dd36f698e30da2",
+        "android_client_info": {
+          "package_name": "com.example.safewalk_ai_project"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC0J4P_jJW-IDF0V0BLJ6PecF2apvi7i8M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:310295173383:android:a8dabe1aacb19644e30da2",
+        "android_client_info": {
+          "package_name": "com.example.safewalk_ai_project"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC0J4P_jJW-IDF0V0BLJ6PecF2apvi7i8M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:310295173383:android:4fe1b610640f8261e30da2",
+        "android_client_info": {
+          "package_name": "com.example.safewalk_ai_project"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyC0J4P_jJW-IDF0V0BLJ6PecF2apvi7i8M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
