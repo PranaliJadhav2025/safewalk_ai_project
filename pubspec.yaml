@@ -33,14 +33,28 @@ dependencies:
   cupertino_icons: ^1.0.8
   audioplayers: ^5.2.1
   flutter_phone_direct_caller: ^2.1.1
+  google_generative_ai: ^0.4.7
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^3.0.2
+  flutter_launcher_icons: "^0.13.1"
 
 dependency_overrides:
   flutter_inappwebview: ^6.0.0
 
+flutter_launcher_icons:
+  android: "ic_launcher"
+  ios: true
+  image_path: "flutter_logo.png"
+  min_sdk_android: 21
+  web:
+    generate: true
+    image_path: "flutter_logo.png"
+
 flutter:
   uses-material-design: true
+  assets:
+    - flutter_05.png
+    - flutter.png

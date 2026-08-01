@@ -29,6 +29,9 @@ class RewardsScreen extends StatelessWidget {
         } else if (rewardService.totalReports < 5) {
           reportsToNextBadge = 5 - rewardService.totalReports;
           nextReportBadgeName = "Genuine Reporter";
+        } else if (rewardService.totalReports < 10) {
+          reportsToNextBadge = 10 - rewardService.totalReports;
+          nextReportBadgeName = "Safety Elite";
         } else if (rewardService.totalReports < 15) {
           reportsToNextBadge = 15 - rewardService.totalReports;
           nextReportBadgeName = "Safety Guardian";
@@ -68,7 +71,6 @@ class RewardsScreen extends StatelessWidget {
               physics: const AlwaysScrollableScrollPhysics(),
               child: Column(
                 children: [
-                  // PREMIUM HEADER MATCHING HOME THEME
                   Container(
                     width: double.infinity,
                     decoration: const BoxDecoration(
@@ -85,7 +87,6 @@ class RewardsScreen extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(25, 10, 25, 40),
                     child: Column(
                       children: [
-                        // DYNAMIC PROFILE PHOTO SYNCED WITH PROFILE TAB
                         StreamBuilder<DocumentSnapshot>(
                             stream: FirebaseFirestore.instance.collection('users').doc(user?.uid).snapshots(),
                             builder: (context, snapshot) {
@@ -123,7 +124,6 @@ class RewardsScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 25),
 
-                        // PROGRESS BAR
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
@@ -234,6 +234,7 @@ class RewardsScreen extends StatelessWidget {
                       _badgeIcon("Elite 20KM", Icons.workspace_premium, Colors.purple, rewardService.earnedBadges.contains('dist_20km')),
                       _badgeIcon("Responder", Icons.campaign, Colors.teal, rewardService.earnedBadges.contains('rep_1')),
                       _badgeIcon("Genuine", Icons.verified, Colors.green, rewardService.earnedBadges.contains('rep_5')),
+                      _badgeIcon("Safety Elite", Icons.military_tech, Colors.orange, rewardService.earnedBadges.contains('rep_10')),
                       _badgeIcon("Guardian", Icons.security, Colors.deepOrange, rewardService.earnedBadges.contains('rep_15')),
                     ],
                   ),

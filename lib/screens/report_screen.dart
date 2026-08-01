@@ -2,14 +2,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:firebase_storage/firebase_storage.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:uuid/uuid.dart';
 import 'package:provider/provider.dart';
 import '../services/reward_service.dart';
-import 'package:path/path.dart' as p;
+import '../services/report_verification_service.dart';
 
 class ReportScreen extends StatefulWidget {
   const ReportScreen({super.key});
@@ -26,8 +25,11 @@ class _ReportScreenState extends State<ReportScreen> {
   String _selectedType = "Harassment";
   bool _isLocating = false;
   bool _isUploading = false;
+  bool _isVerifying = false;
+  String _verificationStatus = '';
   Position? _currentPosition;
-  int _reportsThisWeek = 0;
+
+  final ReportVerificationService _verificationService = ReportVerificationService();
 
   final List<Map<String, dynamic>> _incidentTypes = [
     {'name': 'Harassment', 'icon': Icons.person_off},
@@ -41,39 +43,11 @@ class _ReportScreenState extends State<ReportScreen> {
   final TextEditingController _descController = TextEditingController();
 
   @override
-  void initState() {
-    super.initState();
-    _fetchWeeklyReportCount();
-  }
-
-  Future<void> _fetchWeeklyReportCount() async {
-    final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
-
-    final now = DateTime.now();
-    final startOfWeek = now.subtract(Duration(days: now.weekday - 1));
-
-    try {
-      final query = await FirebaseFirestore.instance
-          .collection('reports')
-          .where('userId', isEqualTo: user.uid)
-          .get();
-
-      if (mounted) {
-        final weeklyDocs = query.docs.where((doc) {
-          final data = doc.data();
-          if (data['timestamp'] == null) return false;
-          final date = (data['timestamp'] as Timestamp).toDate();
-          return date.isAfter(startOfWeek);
-        }).toList();
-
-        setState(() {
-          _reportsThisWeek = weeklyDocs.length;
-        });
-      }
-    } catch (e) {
-      debugPrint("Error fetching weekly count: $e");
-    }
+  void dispose() {
+    _locationController.dispose();
+    _descController.dispose();
+    _verificationService.dispose();
+    super.dispose();
   }
 
   Future<void> _showMediaPicker() async {
@@ -87,19 +61,11 @@ class _ReportScreenState extends State<ReportScreen> {
           child: Wrap(
             children: [
               ListTile(
-                leading: const Icon(Icons.photo_library, color: Color(0xFF3271A5)),
-                title: const Text('Upload Multiple Photos', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                leading: const Icon(Icons.camera_alt, color: Color(0xFF3271A5)),
+                title: const Text('Capture Live Photo', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
                 onTap: () {
                   Navigator.pop(context);
-                  _pickMultipleImages();
-                },
-              ),
-              ListTile(
-                leading: const Icon(Icons.videocam, color: Color(0xFF3271A5)),
-                title: const Text('Upload Video', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
-                onTap: () {
-                  Navigator.pop(context);
-                  _pickVideo();
+                  _captureFromCamera();
                 },
               ),
             ],
@@ -109,29 +75,16 @@ class _ReportScreenState extends State<ReportScreen> {
     );
   }
 
-  Future<void> _pickMultipleImages() async {
+  Future<void> _captureFromCamera() async {
     try {
-      final List<XFile> images = await _picker.pickMultiImage(imageQuality: 70);
-      if (images.isNotEmpty) {
+      final XFile? photo = await _picker.pickImage(source: ImageSource.camera, imageQuality: 70);
+      if (photo != null) {
         setState(() {
-          _selectedFiles.addAll(images.map((img) => File(img.path)));
+          _selectedFiles.add(File(photo.path));
         });
       }
     } catch (e) {
-      debugPrint("Error picking images: $e");
-    }
-  }
-
-  Future<void> _pickVideo() async {
-    try {
-      final XFile? video = await _picker.pickVideo(source: ImageSource.gallery);
-      if (video != null) {
-        setState(() {
-          _selectedFiles.add(File(video.path));
-        });
-      }
-    } catch (e) {
-      debugPrint("Error picking video: $e");
+      debugPrint("Error capturing photo: $e");
     }
   }
 
@@ -139,29 +92,58 @@ class _ReportScreenState extends State<ReportScreen> {
     setState(() => _isLocating = true);
     try {
       bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) throw 'Location services are disabled.';
+      if (!serviceEnabled) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location services are disabled.')));
+        return;
+      }
 
       LocationPermission permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) throw 'Location permissions are denied';
+        if (permission == LocationPermission.denied) {
+          if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location permissions are denied.')));
+          return;
+        }
+      }
+      
+      if (permission == LocationPermission.deniedForever) {
+        if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Location permissions are permanently denied.')));
+        return;
       }
 
       Position position = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high)
-      );
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 15),
+          )
+      ).catchError((e) async {
+        Position? lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null) return lastKnown;
+        throw 'Could not determine location.';
+      });
+
       _currentPosition = position;
 
       List<Placemark> placemarks = await placemarkFromCoordinates(position.latitude, position.longitude);
       if (placemarks.isNotEmpty) {
         Placemark place = placemarks[0];
+        
+        List<String> addressParts = [];
+        if (place.name != null && place.name!.isNotEmpty && place.name != place.thoroughfare) addressParts.add(place.name!);
+        if (place.subLocality != null && place.subLocality!.isNotEmpty) addressParts.add(place.subLocality!);
+        if (place.thoroughfare != null && place.thoroughfare!.isNotEmpty) addressParts.add(place.thoroughfare!);
+        if (place.locality != null && place.locality!.isNotEmpty) addressParts.add(place.locality!);
+        if (place.administrativeArea != null && place.administrativeArea!.isNotEmpty) addressParts.add(place.administrativeArea!);
+        if (place.postalCode != null && place.postalCode!.isNotEmpty) addressParts.add(place.postalCode!);
+
         setState(() {
-          _locationController.text = "${place.street ?? ""}, ${place.subLocality ?? ""}, ${place.locality ?? ""}".replaceAll(", ,", ",").trim();
-          if (_locationController.text.startsWith(",")) _locationController.text = _locationController.text.substring(1).trim();
+          _locationController.text = addressParts.isEmpty 
+              ? "Detected: ${position.latitude.toStringAsFixed(4)}, ${position.longitude.toStringAsFixed(4)}" 
+              : addressParts.join(", ");
         });
       }
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString())));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.toString()), backgroundColor: Colors.redAccent));
     } finally {
       if (mounted) setState(() => _isLocating = false);
     }
@@ -173,13 +155,30 @@ class _ReportScreenState extends State<ReportScreen> {
     setState(() {
       _selectedFiles.clear();
       _currentPosition = null;
+      _verificationStatus = '';
+      _isVerifying = false;
+      _isUploading = false;
     });
   }
 
   Future<void> _submitReport() async {
-    if (_locationController.text.isEmpty || _descController.text.isEmpty) {
+    if (_currentPosition == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Please fill all details"), backgroundColor: Colors.redAccent, behavior: SnackBarBehavior.floating),
+        const SnackBar(content: Text("Please detect your current location first"), backgroundColor: Colors.orange, behavior: SnackBarBehavior.floating),
+      );
+      return;
+    }
+
+    if (_descController.text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Please provide a description"), backgroundColor: Colors.redAccent, behavior: SnackBarBehavior.floating),
+      );
+      return;
+    }
+
+    if (_selectedFiles.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("A live photo capture is required for verification"), backgroundColor: Colors.redAccent, behavior: SnackBarBehavior.floating),
       );
       return;
     }
@@ -187,88 +186,104 @@ class _ReportScreenState extends State<ReportScreen> {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) return;
 
-    setState(() => _isUploading = true);
+    setState(() {
+      _isUploading = true;
+      _isVerifying = true;
+      _verificationStatus = 'AI Verification in progress...';
+    });
 
     try {
-      double finalLat = _currentPosition?.latitude ?? 0.0;
-      double finalLng = _currentPosition?.longitude ?? 0.0;
-
-      if (_currentPosition == null && _locationController.text.isNotEmpty) {
-        try {
-          List<Location> locations = await locationFromAddress(_locationController.text);
-          if (locations.isNotEmpty) {
-            finalLat = locations.first.latitude;
-            finalLng = locations.first.longitude;
-          }
-        } catch (e) {
-          debugPrint("Geocoding failed: $e");
-        }
-      }
-
-      bool hasCoordinates = finalLat != 0.0 && finalLng != 0.0;
-      bool hasDescription = _descController.text.trim().length >= 10;
-      bool isGenuine = hasCoordinates && hasDescription;
-
+      double finalLat = _currentPosition!.latitude;
+      double finalLng = _currentPosition!.longitude;
       String reportId = const Uuid().v4();
-      List<String> mediaUrls = [];
-
-      if (_selectedFiles.isNotEmpty) {
-        for (var file in _selectedFiles) {
-          try {
-            String ext = p.extension(file.path).toLowerCase();
-            String fileName = "${const Uuid().v4()}$ext";
-            Reference ref = FirebaseStorage.instance.ref().child("reports").child(reportId).child(fileName);
-            UploadTask uploadTask = ref.putFile(file);
-            TaskSnapshot snapshot = await uploadTask;
-            String downloadUrl = await snapshot.ref.getDownloadURL();
-            mediaUrls.add(downloadUrl);
-          } catch (storageError) {
-            debugPrint("Individual File Storage Error: $storageError");
-          }
-        }
-      }
-
-      final reportData = {
-        "id": reportId,
-        "userId": user.uid,
-        "type": _selectedType,
-        "location": _locationController.text,
-        "description": _descController.text,
-        "mediaUrls": mediaUrls,
-        "isGenuine": isGenuine,
-        "timestamp": FieldValue.serverTimestamp(),
-        "lat": finalLat,
-        "lng": finalLng,
-      };
-
-      await FirebaseFirestore.instance.collection("reports").doc(reportId).set(reportData);
 
       if (mounted) {
         final rewardService = Provider.of<RewardService>(context, listen: false);
-        await rewardService.addReport(isGenuine);
+        
+        final verificationResult = await _verificationService.verifyReport(
+          reportId: reportId,
+          userId: user.uid,
+          locationText: _locationController.text,
+          images: _selectedFiles,
+          category: _selectedType,
+          description: _descController.text,
+          lat: finalLat,
+          lng: finalLng,
+          rewardService: rewardService,
+        );
+
+        String resultStatus = verificationResult['status'] ?? 'Error';
+        String resultReason = verificationResult['reason'] ?? '';
+
+        setState(() {
+          _isUploading = false;
+          _isVerifying = false;
+          _verificationStatus = resultStatus;
+        });
+
+        String dialogTitle = '';
+        String dialogContent = '';
+        IconData dialogIcon = Icons.info_outline;
+        Color iconColor = Colors.orange;
+
+        if (resultStatus == 'Verified') {
+          dialogTitle = "✅ Report Verified!";
+          dialogContent = "Your report has been verified successfully and is now live on the map.\n\n$resultReason";
+          dialogIcon = Icons.check_circle;
+          iconColor = Colors.green;
+        } else if (resultStatus == 'Fake') {
+          dialogTitle = "❌ Fake Report";
+          dialogContent = "$resultReason\n\nNo rewards have been credited, and this report has not been saved.";
+          dialogIcon = Icons.cancel;
+          iconColor = Colors.red;
+        } else {
+          dialogTitle = "Verification Pending";
+          dialogContent = "Verification service unavailable.\n\n$resultReason";
+          dialogIcon = Icons.error_outline;
+          iconColor = Colors.grey;
+        }
 
         showDialog(
           context: context,
           barrierDismissible: false,
           builder: (context) => AlertDialog(
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-            title: const Row(children: [Icon(Icons.check_circle, color: Colors.green), SizedBox(width: 10), Text("Success", style: TextStyle(fontSize: 18))]),
-            content: const Text("Verified report submitted! You've earned reward points and coins.", style: TextStyle(fontSize: 14)),
+            title: Row(children: [
+              Icon(dialogIcon, color: iconColor), 
+              const SizedBox(width: 10), 
+              Expanded(child: Text(dialogTitle, style: const TextStyle(fontSize: 18)))
+            ]),
+            content: Text(dialogContent, style: const TextStyle(fontSize: 14)),
             actions: [
-              TextButton(onPressed: () { Navigator.pop(context); _resetForm(); _fetchWeeklyReportCount(); }, child: const Text("GREAT!", style: TextStyle(fontSize: 14))),
+              TextButton(
+                onPressed: () { 
+                  Navigator.pop(context); 
+                  if (resultStatus == 'Verified' || resultStatus == 'Fake' || resultStatus == 'Verification Service Unavailable') {
+                    _resetForm(); 
+                  }
+                }, 
+                child: const Text("OK", style: TextStyle(fontSize: 14))
+              ),
             ],
           ),
         );
       }
     } catch (e) {
       if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Error: $e")));
-    } finally {
-      if (mounted) setState(() => _isUploading = false);
+      setState(() {
+        _isUploading = false;
+        _isVerifying = false;
+        _verificationStatus = 'Error occurred';
+      });
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    // Watch RewardService for automatic UI updates on verification
+    final rewardService = context.watch<RewardService>();
+    final int weeklyCount = rewardService.weeklyReports;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF6F9FF),
       body: SingleChildScrollView(
@@ -292,7 +307,7 @@ class _ReportScreenState extends State<ReportScreen> {
                     ],
                   ),
                   SizedBox(height: 6),
-                  Text("Your identity is protected • Reports are encrypted", style: TextStyle(color: Colors.white70, fontSize: 12)),
+                  Text("Your identity is protected • AI-Powered Verification", style: TextStyle(color: Colors.white70, fontSize: 12)),
                 ],
               ),
             ),
@@ -307,7 +322,7 @@ class _ReportScreenState extends State<ReportScreen> {
                   Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 8)]),
+                    decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8)]),
                     child: Row(
                       children: [
                         const Icon(Icons.location_on, color: Color(0xFFE5533D), size: 20),
@@ -315,9 +330,13 @@ class _ReportScreenState extends State<ReportScreen> {
                         Expanded(
                           child: TextField(
                             controller: _locationController,
+                            readOnly: true,
                             style: const TextStyle(fontSize: 14),
-                            onChanged: (val) { if (_currentPosition != null) setState(() => _currentPosition = null); },
-                            decoration: const InputDecoration(hintText: "Enter location address", border: InputBorder.none, hintStyle: TextStyle(fontSize: 14)),
+                            decoration: const InputDecoration(
+                              hintText: "Click the button below to detect location", 
+                              border: InputBorder.none, 
+                              hintStyle: TextStyle(fontSize: 14)
+                            ),
                           ),
                         ),
                       ],
@@ -340,18 +359,45 @@ class _ReportScreenState extends State<ReportScreen> {
                   _buildDescField(),
 
                   const SizedBox(height: 25),
-                  _label("Evidence (Photos or Video Required)"),
+                  _label("Evidence (Live Photo Required)"),
                   const SizedBox(height: 12),
                   _buildMediaSelector(),
 
                   const SizedBox(height: 35),
+                  
+                  if (_verificationStatus.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 20),
+                      child: Center(
+                        child: Column(
+                          children: [
+                            if (_isUploading || _isVerifying)
+                              const SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(color: Color(0xFF3271A5), strokeWidth: 3),
+                              ),
+                            const SizedBox(height: 12),
+                            Text(
+                              _verificationStatus, 
+                              style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF3271A5), fontSize: 13),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
                   SizedBox(
                     width: double.infinity,
                     height: 50,
                     child: ElevatedButton(
-                      onPressed: _isUploading ? null : _submitReport,
-                      style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF3271A5), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
-                      child: _isUploading ? const CircularProgressIndicator(color: Colors.white) : const Text("SUBMIT SECURE REPORT", style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+                      onPressed: (_isUploading || _isVerifying) ? null : _submitReport,
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF3271A5), 
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        elevation: 0,
+                      ),
+                      child: const Text("SUBMIT SECURE REPORT", style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
                     ),
                   ),
                   
@@ -370,7 +416,7 @@ class _ReportScreenState extends State<ReportScreen> {
                             children: [
                               const Text("Weekly Activity", style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
                               Text(
-                                "$_reportsThisWeek / 10 reports this week", 
+                                "$weeklyCount / 10 reports this week", 
                                 style: const TextStyle(color: Colors.grey, fontSize: 11),
                                 overflow: TextOverflow.ellipsis,
                                 maxLines: 1,
@@ -383,7 +429,7 @@ class _ReportScreenState extends State<ReportScreen> {
                           width: 35,
                           height: 35,
                           child: CircularProgressIndicator(
-                            value: (_reportsThisWeek / 10).clamp(0.0, 1.0),
+                            value: (weeklyCount / 10).clamp(0.0, 1.0),
                             backgroundColor: Colors.grey.shade100,
                             color: const Color(0xFF2CB9C8),
                             strokeWidth: 4,
@@ -418,7 +464,7 @@ class _ReportScreenState extends State<ReportScreen> {
         return GestureDetector(
           onTap: () => setState(() => _selectedType = type['name']),
           child: Container(
-            decoration: BoxDecoration(color: isSelected ? const Color(0xFFE5533D) : Colors.white, borderRadius: BorderRadius.circular(10), boxShadow: [if (!isSelected) BoxShadow(color: Colors.black.withValues(alpha: 0.02), blurRadius: 4)]),
+            decoration: BoxDecoration(color: isSelected ? const Color(0xFFE5533D) : Colors.white, borderRadius: BorderRadius.circular(10), boxShadow: [if (!isSelected) BoxShadow(color: Colors.black.withOpacity(0.02), blurRadius: 4)]),
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Row(
               children: [
@@ -440,7 +486,7 @@ class _ReportScreenState extends State<ReportScreen> {
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
         border: Border.all(color: Colors.grey.shade200),
-        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 8, offset: const Offset(0, 3))],
+        boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 3))],
       ),
       child: TextField(
         controller: _descController,
@@ -474,14 +520,14 @@ class _ReportScreenState extends State<ReportScreen> {
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(15),
                 border: Border.all(color: Colors.grey.shade300),
-                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.03), blurRadius: 8, offset: const Offset(0, 3))],
+                boxShadow: [BoxShadow(color: Colors.black.withOpacity(0.03), blurRadius: 8, offset: const Offset(0, 3))],
               ),
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(Icons.cloud_upload_outlined, color: Colors.grey.shade400, size: 30),
+                  Icon(Icons.camera_alt_outlined, color: Colors.grey.shade400, size: 30),
                   const SizedBox(height: 8),
-                  const Text("Add more photos or video", style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
+                  const Text("Capture Live Photo", style: TextStyle(color: Colors.grey, fontSize: 11, fontWeight: FontWeight.bold)),
                 ],
               ),
             ),
